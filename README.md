@@ -1,62 +1,52 @@
-# jiahei-service
+# 加黑 · 中文 EPUB 阅读辅助
 
-公开的 EPUB 加黑邮件服务：给 `jiahei@agentmail.to` 发邮件附 EPUB，自动用 MiMo v2.5 给中文核心词汇加粗后发回。
+把中文 EPUB 按阅读顺序提取为 Markdown，再用 MiMo 标出段落中的关键词。输出是带 **粗体** 的 `.md` 文件，便于在笔记软件中整理与阅读。
 
-## 用法
+> [!IMPORTANT]
+> **公开邮件服务暂停。** 定时工作流已停用，请勿发送书籍或私人资料。下面的离线示例只演示解析与排版，无需邮箱、模型密钥或网络请求。
 
-1. 任意邮箱给 `jiahei@agentmail.to` 发一封邮件
-2. 附件带一个 `.epub` 文件（中文）
-3. 主题里可加 `[ratio=0.4]` 自定义加黑比例（默认 0.3）
-4. 等 1-10 分钟（GH Actions cron 每分钟轮询一次）
-5. 收到回信附件 `xxx_bolded.epub`
+## 阅读效果
 
-## 架构
+原文示例
 
-- 触发：GitHub Actions cron（`* * * * *`，公开 repo 免费无限）
-- 邮件：[AgentMail](https://agentmail.to/) 免费层
-- LLM：[小米 MiMo v2.5](https://token-plan-cn.xiaomimimo.com)（必须 `thinking:disabled`）
-- 处理：[ebooklib](https://github.com/aerkalov/ebooklib) + BeautifulSoup `html.parser`
+> 海边的气象站每小时记录一次气温和风速。傍晚风向改变，观测员便翻看过去三天的记录。
 
-## 部署
+手工标注的目标效果
 
-```bash
-# 1) 创建 GitHub 公开 repo
-gh repo create jiahei-service --public --source . --remote origin --push
+> 海边的**气象站**每小时记录一次**气温**和**风速**。傍晚**风向改变**，观测员便翻看过去三天的记录。
 
-# 2) 设 Secrets
-gh secret set MIMO_API_KEY      --body 'tp-...'
-gh secret set AGENTMAIL_API_KEY --body 'am_us_...'
-gh secret set JIAHEI_INBOX      --body 'jiahei@agentmail.to'
+模型选词和实际比例会有变化。邮件流程默认以 30% 为目标，主题里的 `[ratio=0.4]` 表示希望标出约 40%。工具允许 0.05 至 0.60 之间的值。少于 8 个字符的段落跳过模型处理。
 
-# 3) 手动触发首次运行
-gh workflow run process.yml
+## 在本地试读
 
-# 4) 看日志
-gh run list --limit 3
-gh run view <run-id> --log
+使用 Python 3.13，以下命令适用于 macOS 或 Linux。在仓库根目录安装依赖，准备一本有权处理的 EPUB，命名为 `sample.epub`。
+
+```sh
+python3 -m venv .venv
+. .venv/bin/activate
+python -m pip install -r requirements.txt
 ```
 
-## 本地调试
+这段代码读取本地文件，输出前 500 个字符。它不会发送邮件、调用模型或改写原书。
 
-```bash
-export MIMO_API_KEY=tp-...
-export AGENTMAIL_API_KEY=am_us_...
-export JIAHEI_INBOX=jiahei@agentmail.to
+```sh
+python - <<'PY'
+from tools import WORKSPACE, extract_text_blocks, assemble_workspace_markdown
 
-pip install -r requirements.txt
-python3 process.py
+book = extract_text_blocks("sample.epub")
+result = assemble_workspace_markdown(book["workspace_key"])
+print(WORKSPACE[result["markdown_workspace_key"]][:500])
+PY
 ```
 
-## 文件
+解析器按 EPUB spine 读取标题和段落，舍弃原始版式、插图与大部分行内样式。输出适合辅助阅读，请保留原书。
 
-- `process.py` — 主入口：拉收件箱、找未处理 EPUB、加黑、回信
-- `epub_bold.py` — EPUB 解析+加黑+打包流水线
-- `.github/workflows/process.yml` — cron 触发器
-- `requirements.txt` — Python 依赖
+## 邮件流程与隐私
 
-## 已知限制
+1. [agent.py](agent.py) 使用 MiMo 选择工具，读取待处理邮件并决定如何回复。
+2. [tools.py](tools.py) 下载附件，提取标题和段落，分批提交模型加粗，再组装 Markdown。回复附件的大小上限为 4 MiB。
+3. [process.yml](.github/workflows/process.yml) 描述 GitHub Actions 运行环境。当前仓库的定时任务已停用。
 
-- 中文为主（英文 prompt 规则不匹配，效果差）
-- 单个 EPUB 25 MB 上限
-- GH Actions cron 实际延迟可达 5-15min（高负载期）
-- 加黑比例实测平均 20% 左右（目标 30%，模型偏保守）
+自行部署时需要设置 `MIMO_API_KEY`、`AGENTMAIL_API_KEY` 和专用的 `JIAHEI_INBOX`。请使用私有测试环境，切勿将密钥写入代码。运行 `python agent.py` 会实际读取收件箱、发送回复并可能产生模型费用。
+
+邮件由 AgentMail 处理，邮件摘要和书籍正文可能发送给 MiMo。部署前应检查日志可见性、收件范围与费用限制。仅处理已获授权且允许发送给第三方的内容。

@@ -164,7 +164,7 @@ def extract_text_blocks(file_path: str) -> dict:
             soup = BeautifulSoup(raw, "html.parser")
             body = soup.body or soup
             for el in body.find_all(["h1","h2","h3","h4","h5","h6","p"]):
-                text = el.get_text(separator="", strip=True)
+                text = el.get_text().strip()
                 if not text:
                     continue
                 if el.name.startswith("h"):
@@ -255,6 +255,20 @@ def _parse_batch_output(content: str, n: int) -> list[str | None]:
     return out
 
 
+def _validated_paragraph(original: str, candidate: str | None) -> str:
+    """模型只能插入成对的加粗标记，原文中的空格与换行必须保留。"""
+    if candidate is None or not original.strip() or "**" in original:
+        return original
+    parts = candidate.split("**")
+    if len(parts) % 2 == 0 or any(not span.strip() for span in parts[1::2]):
+        return original
+    if "".join(parts) != original.strip():
+        return original
+    # 解析批次时已去掉段落外的空白，从输入恢复首尾空白。
+    left = len(original) - len(original.lstrip())
+    return original[:left] + candidate + original[len(original.rstrip()):]
+
+
 def _bold_batch(texts: list[str], target_ratio: float, max_retries: int = 3) -> list[str]:
     """一次 prompt 处理 N 段。返回与输入等长数组（失败的段回退原文）。"""
     if not texts:
@@ -277,25 +291,7 @@ def _bold_batch(texts: list[str], target_ratio: float, max_retries: int = 3) -> 
                 data = json.loads(resp.read())
             content = (data["choices"][0]["message"].get("content") or "").strip()
             parsed = _parse_batch_output(content, len(texts))
-            # 校验每段：去 ** 必须等于原文（trim 后），否则回退
-            results = []
-            for i, p in enumerate(parsed):
-                orig = texts[i].strip()
-                if p is None:
-                    results.append(orig)
-                    continue
-                stripped = re.sub(r'\*\*', '', p).strip()
-                if stripped == orig:
-                    results.append(p)
-                else:
-                    # 部分匹配宽松：去标点空格再比
-                    a = re.sub(r'\s+', '', stripped)
-                    b = re.sub(r'\s+', '', orig)
-                    if a == b:
-                        results.append(p)
-                    else:
-                        results.append(orig)
-            return results
+            return [_validated_paragraph(t, p) for t, p in zip(texts, parsed)]
         except urllib.error.HTTPError as e:
             if e.code == 429:
                 time.sleep(BACKOFF[min(attempt, len(BACKOFF)-1)])
@@ -304,7 +300,7 @@ def _bold_batch(texts: list[str], target_ratio: float, max_retries: int = 3) -> 
             pass
         time.sleep(BACKOFF[min(attempt, len(BACKOFF)-1)])
     # 全部失败回退原文
-    return [t.strip() for t in texts]
+    return list(texts)
 
 
 def bold_workspace_paragraphs(workspace_key: str, target_ratio: float = 0.30,
